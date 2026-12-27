@@ -87,12 +87,11 @@ async def create_business_task_request(
 @router.get("/business-requests/{request_id}", response_model=BusinessTaskRequestResponse)
 async def get_business_task_request(
     request_id: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
 ) -> Any:
     """
-    Get business task request details.
-    
-    This endpoint allows businesses to check the status of their requests.
+    Get business task request details. Admins only: they include the client's contact details.
     """
     try:
         service_request = db.query(ServiceRequest).filter(

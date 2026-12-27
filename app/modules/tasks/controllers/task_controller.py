@@ -106,10 +106,11 @@ async def create_service_request(
 @router.get("/service-requests/{request_id}", response_model=ServiceRequestResponse)
 async def get_service_request(
     request_id: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
 ) -> Any:
     """
-    Get service request details (public endpoint for clients to check status).
+    Get service request details. Admins only: they include the client's contact details.
     """
     service_request = db.query(ServiceRequest).filter(
         ServiceRequest.id == request_id
