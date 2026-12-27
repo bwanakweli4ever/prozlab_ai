@@ -10,7 +10,7 @@ from app.modules.proz.models.proz import ProzProfile, Specialty, ProzSpecialty, 
 from app.modules.auth.models.user import User  # Import all models
 from app.modules.auth.models.otp import OTPVerification
 from app.modules.auth.models.password_reset import PasswordResetToken
-from app.modules.tasks.models.task import ServiceRequest, TaskAssignment, TaskNotification
+from app.modules.tasks.models.task import Company, ServiceRequest, TaskAssignment, TaskNotification
 from app.modules.onboarding.models.onboarding import OnboardingProgress
 from logging.config import fileConfig
 

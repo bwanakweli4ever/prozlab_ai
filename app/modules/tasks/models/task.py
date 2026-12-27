@@ -4,6 +4,7 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid
 import enum
+from zoneinfo import ZoneInfo
 
 # Import base from the same location as your ProzProfile model
 from app.modules.proz.models.proz import Base
@@ -27,17 +28,39 @@ class TaskPriority(enum.Enum):
     URGENT = "urgent"
 
 
+# service_category of work an admin set up for a company, as opposed to a request the client sent
+ADMIN_CREATED_CATEGORY = "assignment"
+
+
+class Company(Base):
+    """Client companies that Prozlab works for. Only admins can see this list."""
+    __tablename__ = "companies"
+
+    id = Column(PortableUUID, primary_key=True, default=uuid.uuid4)
+    name = Column(String(200), nullable=False, unique=True)
+    address = Column(String(500), nullable=True)
+    contact_name = Column(String(120), nullable=True)
+    contact_email = Column(String(255), nullable=True)
+    contact_phone = Column(String(40), nullable=True)
+    notes = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class ServiceRequest(Base):
     """Service requests from companies/clients"""
     __tablename__ = "service_requests"
 
     id = Column(PortableUUID, primary_key=True, default=uuid.uuid4)
+    company_id = Column(PortableUUID, ForeignKey("companies.id"), nullable=True)
     
     # Client Information
     company_name = Column(String(200), nullable=False)
     client_name = Column(String(100), nullable=False)
     client_email = Column(String(255), nullable=False)
-    client_phone = Column(String(20), nullable=True)
+    client_phone = Column(String(40), nullable=True)
     
     # Service Details
     service_title = Column(String(200), nullable=False)
@@ -91,11 +114,29 @@ class TaskAssignment(Base):
     service_request_id = Column(PortableUUID, ForeignKey("service_requests.id"), nullable=False)
     proz_id = Column(PortableUUID, ForeignKey("proz_profiles.id"), nullable=False)
     assigned_by_user_id = Column(PortableUUID, nullable=True)
+    company_id = Column(PortableUUID, ForeignKey("companies.id"), nullable=True)
     
     # Assignment Details
     assignment_notes = Column(Text, nullable=True)
     estimated_hours = Column(Float, nullable=True)
     proposed_rate = Column(Float, nullable=True)
+
+    # What the professional needs to do the job
+    brief = Column(Text, nullable=True)
+    tools_needed = Column(JSON, nullable=True)  # list of strings
+    is_remote = Column(Boolean, nullable=True)
+    site_address = Column(String(500), nullable=True)
+    contact_name = Column(String(120), nullable=True)
+    contact_phone = Column(String(40), nullable=True)
+    contact_email = Column(String(255), nullable=True)
+    # Clock time at the job, read together with time_zone. Not UTC.
+    starts_at = Column(DateTime, nullable=True)
+    ends_at = Column(DateTime, nullable=True)
+    time_zone = Column(String(64), nullable=True)
+
+    # Whether the professional was told: see the outcomes in slack_service. Empty while sending.
+    email_status = Column(String(20), nullable=True)
+    slack_status = Column(String(20), nullable=True)
     
     # Status
     status = Column(
@@ -116,6 +157,22 @@ class TaskAssignment(Base):
     # Relationships
     service_request = relationship("ServiceRequest", back_populates="assignments")
     professional = relationship("ProzProfile", back_populates="task_assignments")
+    company = relationship("Company")
+
+    @property
+    def schedule_text(self):
+        """Start and end in words, such as "Monday, January 4, 2027, 9:00 AM to 5:00 PM CST"."""
+        if not self.starts_at:
+            return None
+        day, clock = "%A, %B %-d, %Y", "%-I:%M %p"
+        text = f"{self.starts_at:{day}, {clock}}"
+        last = self.starts_at
+        if self.ends_at:
+            last = self.ends_at
+            same_day = self.ends_at.date() == self.starts_at.date()
+            text += f" to {self.ends_at:{clock}}" if same_day else f" to {self.ends_at:{day}, {clock}}"
+        zone = last.replace(tzinfo=ZoneInfo(self.time_zone)).tzname() if self.time_zone else ""
+        return f"{text} {zone}".strip()
 
 
 class TaskNotification(Base):

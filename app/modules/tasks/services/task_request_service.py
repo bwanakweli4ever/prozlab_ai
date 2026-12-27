@@ -21,6 +21,12 @@ from app.core.exceptions import NotFoundException
 logger = logging.getLogger(__name__)
 
 
+def placeholder_client_email(phone: Optional[str]) -> str:
+    """Stand-in for clients who gave no email address, because every request must store one."""
+    digits = "".join(c for c in (phone or "") if c.isdigit())
+    return f"request+{digits or 'unknown'}@requests.prozlab.com"
+
+
 class TaskRequestService:
     """Service for handling business task requests and assignments"""
     
@@ -36,8 +42,7 @@ class TaskRequestService:
 
         email = data.get("client_email")
         if not email:
-            digits = "".join(c for c in (data.get("client_phone") or "") if c.isdigit())
-            email = f"request+{digits or 'unknown'}@requests.prozlab.com"
+            email = placeholder_client_email(data.get("client_phone"))
 
         priority = data.get("priority") or TaskPriorityEnum.MEDIUM
         if hasattr(priority, "value"):

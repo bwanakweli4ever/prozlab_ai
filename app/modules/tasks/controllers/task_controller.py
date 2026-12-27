@@ -1,20 +1,27 @@
 # app/modules/tasks/controllers/task_controller.py
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, BackgroundTasks
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_, desc
 from datetime import datetime, timedelta
 import math
+import uuid
 
 from app.database.session import get_db
 from app.modules.auth.services.auth_service import auth_service, get_current_user, get_current_superuser
 from app.modules.auth.models.user import User
 from app.modules.proz.models.proz import ProzProfile, Specialty, ProzSpecialty
-from app.modules.tasks.models.task import ServiceRequest, TaskAssignment, TaskNotification, TaskStatus, TaskPriority
-from app.modules.tasks.services.task_request_service import TaskRequestService
+from app.modules.tasks.models.task import (
+    ADMIN_CREATED_CATEGORY, Company, ServiceRequest, TaskAssignment, TaskNotification, TaskStatus, TaskPriority
+)
+from app.modules.tasks.services.assignment_notifier import notify_professional
+from app.modules.tasks.services.task_request_service import TaskRequestService, placeholder_client_email
 from app.services.notification_service import NotificationService
 from app.services.ai_profile_service import AIProfileService
 from app.modules.tasks.schemas.task import (
+    AssignmentDetails,
+    CompanyCreate,
+    CompanyResponse,
     ServiceRequestCreate,
     ServiceRequestResponse,
     TaskAssignmentCreate,
@@ -176,27 +183,84 @@ async def get_service_requests_admin(
     }
 
 
+@router.get("/admin/companies", response_model=List[CompanyResponse])
+def list_companies(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
+) -> Any:
+    """
+    Every client company, by name, with how many assignments each has had.
+    """
+    counts = dict(
+        db.query(TaskAssignment.company_id, func.count(TaskAssignment.id)).group_by(TaskAssignment.company_id).all()
+    )
+    companies = []
+    for company in db.query(Company).order_by(func.lower(Company.name)).all():
+        item = CompanyResponse.model_validate(company)
+        item.assignments_count = counts.get(company.id, 0)
+        companies.append(item)
+    return companies
+
+
+def _refuse_used_name(db: Session, name: str, company: Optional[Company] = None) -> None:
+    same_name = db.query(Company).filter(func.lower(Company.name) == name.lower()).first()
+    if same_name and same_name is not company:
+        archived = "" if same_name.is_active else ". It is archived, so restore it first"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"You already have a company called {same_name.name}{archived}"
+        )
+
+
+def _save_company(db: Session, company: Company, details: CompanyCreate) -> CompanyResponse:
+    _refuse_used_name(db, details.name, company)
+    for field, value in details.model_dump().items():
+        setattr(company, field, value)
+    db.add(company)
+    db.commit()
+    db.refresh(company)
+    return CompanyResponse.model_validate(company)
+
+
+@router.post("/admin/companies", response_model=CompanyResponse, status_code=status.HTTP_201_CREATED)
+def create_company(
+    details: CompanyCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
+) -> Any:
+    """
+    Add a client company.
+    """
+    return _save_company(db, Company(), details)
+
+
+@router.put("/admin/companies/{company_id}", response_model=CompanyResponse)
+def update_company(
+    company_id: uuid.UUID,
+    details: CompanyCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
+) -> Any:
+    """
+    Change a client company. Send is_active=false to archive it: past assignments keep their company.
+    """
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+    return _save_company(db, company, details)
+
+
 @router.post("/admin/assign-task", response_model=TaskAssignmentResponse)
-async def assign_task_to_professional(
+def assign_task_to_professional(
     assignment: TaskAssignmentCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_superuser)
 ) -> Any:
     """
-    Assign a service request to a professional.
+    Assign a professional to a client's request, or straight to a company with a title and a brief.
+    The professional is told by email and Slack.
     """
-    # Verify service request exists
-    service_request = db.query(ServiceRequest).filter(
-        ServiceRequest.id == assignment.service_request_id
-    ).first()
-    
-    if not service_request:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Service request not found"
-        )
-    
     # Verify professional exists and is verified
     professional = db.query(ProzProfile).filter(
         and_(
@@ -210,75 +274,126 @@ async def assign_task_to_professional(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Professional not found or not verified"
         )
-    
-    # Check if already assigned to this professional
-    existing_assignment = db.query(TaskAssignment).filter(
-        and_(
-            TaskAssignment.service_request_id == assignment.service_request_id,
-            TaskAssignment.proz_id == assignment.proz_id
+
+    company = None
+    if assignment.company_id:
+        company = db.query(Company).filter(Company.id == assignment.company_id).first()
+        if not company:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+        if not company.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This company is archived")
+    elif assignment.new_company_name:
+        _refuse_used_name(db, assignment.new_company_name)
+        company = Company(
+            name=assignment.new_company_name,
+            address=assignment.site_address,
+            contact_name=assignment.contact_name,
+            contact_phone=assignment.contact_phone,
+            contact_email=assignment.contact_email,
         )
-    ).first()
-    
-    if existing_assignment:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Task already assigned to this professional"
+
+    if assignment.service_request_id:
+        service_request = db.query(ServiceRequest).filter(
+            ServiceRequest.id == assignment.service_request_id
+        ).first()
+        if not service_request:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service request not found"
+            )
+        # Check if already assigned to this professional
+        if db.query(TaskAssignment).filter(
+            and_(
+                TaskAssignment.service_request_id == service_request.id,
+                TaskAssignment.proz_id == professional.id
+            )
+        ).first():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Task already assigned to this professional"
+            )
+        if company:
+            db.add(company)
+            db.flush()
+            service_request.company_id = company.id
+    else:
+        db.add(company)
+        db.flush()
+        service_request = ServiceRequest(
+            company_id=company.id,
+            company_name=company.name,
+            client_name=(company.contact_name or company.name)[:100],
+            client_email=company.contact_email or placeholder_client_email(company.contact_phone),
+            client_phone=company.contact_phone,
+            service_title=assignment.service_title,
+            service_description=assignment.brief,
+            service_category=ADMIN_CREATED_CATEGORY,
+            location_preference=(assignment.site_address or "")[:255] or None,
+            remote_work_allowed=assignment.is_remote is not False,
+            priority=TaskPriority.MEDIUM,
         )
-    
-    # Create assignment
-    task_assignment = TaskAssignment(
-        service_request_id=assignment.service_request_id,
-        proz_id=assignment.proz_id,
-        assigned_by_user_id=current_user.id,
-        assignment_notes=assignment.assignment_notes,
-        estimated_hours=assignment.estimated_hours,
-        proposed_rate=assignment.proposed_rate,
-        due_date=assignment.due_date,
-        status=TaskStatus.ASSIGNED
-    )
-    
-    db.add(task_assignment)
+        db.add(service_request)
     
     # Update service request status
     service_request.status = TaskStatus.ASSIGNED
     service_request.updated_at = datetime.utcnow()
+    db.flush()
+    
+    # Create assignment
+    task_assignment = TaskAssignment(
+        service_request_id=service_request.id,
+        assigned_by_user_id=current_user.id,
+        status=TaskStatus.ASSIGNED,
+        company_id=company.id if company else None,
+        **assignment.model_dump(exclude={"service_request_id", "service_title", "company_id", "new_company_name"}),
+    )
+    db.add(task_assignment)
+    db.flush()
     
     # Create notification for professional
-    notification = TaskNotification(
-        proz_id=assignment.proz_id,
+    db.add(TaskNotification(
+        proz_id=professional.id,
         task_assignment_id=task_assignment.id,
-        title=f"New Task Assignment: {service_request.service_title}",
-        message=f"You have been assigned a new task from {service_request.company_name}. "
-                f"Please review the details and respond within 24 hours.",
+        title=f"New assignment: {service_request.service_title}"[:200],
+        message=f"Prozlab has assigned you to work for {service_request.company_name}. "
+                f"Please accept or decline within 24 hours.",
         notification_type="task_assigned"
-    )
-    
-    db.add(notification)
+    ))
     db.commit()
     db.refresh(task_assignment)
     
-    # Send email notification in background
-    background_tasks.add_task(
-        send_assignment_notification,
-        professional.email,
-        f"{professional.first_name} {professional.last_name}",
-        service_request.service_title,
-        service_request.company_name,
-        service_request.client_name,
-        service_request.service_description,
-        assignment.assignment_notes,
-        assignment.due_date.isoformat() if assignment.due_date else None,
-        assignment.estimated_hours,
-        assignment.proposed_rate
-    )
+    # Email and Slack, after the response is sent
+    background_tasks.add_task(notify_professional, str(task_assignment.id))
     
-    # Build response
-    response_data = TaskAssignmentResponse.model_validate(task_assignment)
-    response_data.service_request = ServiceRequestResponse.model_validate(service_request)
-    response_data.professional_name = f"{professional.first_name} {professional.last_name}"
-    response_data.professional_email = professional.email
-    
+    return _assignment_response(task_assignment)
+
+
+def _assignment_response(assignment: TaskAssignment) -> TaskAssignmentResponse:
+    response_data = TaskAssignmentResponse.model_validate(assignment)
+    response_data.professional_name = f"{assignment.professional.first_name} {assignment.professional.last_name}"
+    response_data.professional_email = assignment.professional.email
     return response_data
+
+
+@router.post("/admin/assignments/{assignment_id}/notify", response_model=TaskAssignmentResponse)
+def send_assignment_again(
+    assignment_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    channel: Literal["email", "slack"] = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_superuser)
+) -> Any:
+    """
+    Send the assignment to the professional again, by email or Slack.
+    """
+    assignment = db.query(TaskAssignment).filter(TaskAssignment.id == assignment_id).first()
+    if not assignment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found")
+    setattr(assignment, f"{channel}_status", None)
+    db.commit()
+    db.refresh(assignment)
+    background_tasks.add_task(notify_professional, str(assignment.id), [channel])
+    return _assignment_response(assignment)
 
 
 @router.get("/admin/assignments", response_model=dict)
@@ -309,11 +424,7 @@ async def get_task_assignments_admin(
     # Build response with full details
     assignments_response = []
     for assignment in assignments:
-        response_data = TaskAssignmentResponse.model_validate(assignment)
-        response_data.service_request = ServiceRequestResponse.model_validate(assignment.service_request)
-        response_data.professional_name = f"{assignment.professional.first_name} {assignment.professional.last_name}"
-        response_data.professional_email = assignment.professional.email
-        assignments_response.append(response_data)
+        assignments_response.append(_assignment_response(assignment))
     
     return {
         "assignments": assignments_response,
@@ -434,7 +545,9 @@ async def get_professional_tasks(
             assigned_at=assignment.assigned_at,
             due_date=assignment.due_date,
             deadline=request.deadline,
-            is_remote=request.remote_work_allowed
+            is_remote=request.remote_work_allowed if assignment.is_remote is None else assignment.is_remote,
+            schedule_text=assignment.schedule_text,
+            **{name: getattr(assignment, name) for name in AssignmentDetails.model_fields if name != "is_remote"},
         )
         tasks.append(task)
     
@@ -782,46 +895,6 @@ async def update_task_status(
 
 
 # ==================== HELPER FUNCTIONS ====================
-
-def send_assignment_notification(
-    professional_email: str,
-    professional_name: str,
-    service_title: str,
-    company_name: str,
-    client_name: str,
-    service_description: str,
-    assignment_notes: str = None,
-    due_date: str = None,
-    estimated_hours: float = None,
-    proposed_rate: float = None
-):
-    """
-    Send email notification to professional about new task assignment.
-    This is a background task.
-    """
-    try:
-        notification_service = NotificationService()
-        result = notification_service.send_task_assignment_notification(
-            professional_email=professional_email,
-            professional_name=professional_name,
-            service_title=service_title,
-            company_name=company_name,
-            client_name=client_name,
-            service_description=service_description,
-            assignment_notes=assignment_notes,
-            due_date=due_date,
-            estimated_hours=estimated_hours,
-            proposed_rate=proposed_rate
-        )
-        
-        if result["success"]:
-            print(f"✅ Task assignment email sent to {professional_email}")
-        else:
-            print(f"❌ Failed to send task assignment email to {professional_email}: {result.get('message', 'Unknown error')}")
-            
-    except Exception as e:
-        print(f"❌ Error sending task assignment email to {professional_email}: {str(e)}")
-
 
 def send_task_accepted_notification(
     admin_email: str,

@@ -2,7 +2,7 @@
 import html
 import io
 import logging
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
 
 import segno
@@ -62,44 +62,41 @@ class NotificationService:
         else:
             raise ValueError(f"Unknown template type: {template_type}")
     
-    def _create_task_assignment_email(self, professional_name: str, professional_email: str, 
-                                    service_title: str, company_name: str, client_name: str,
-                                    service_description: str, assignment_notes: str = None,
-                                    due_date: str = None, estimated_hours: float = None,
-                                    proposed_rate: float = None) -> tuple:
+    def _create_task_assignment_email(self, professional_name: str, service_title: str, company_name: str,
+                                      brief: str, facts: List[Tuple[str, str]], tools: List[str],
+                                      notes: Optional[str], task_url: str) -> tuple:
         """Create task assignment email for professional"""
-        app_url = settings.APP_URL.rstrip("/")
-        details = [
-            f"<li><strong>Service:</strong> {service_title}</li>",
-            f"<li><strong>Company:</strong> {company_name}</li>",
-            f"<li><strong>Client:</strong> {client_name}</li>",
-        ]
-        if due_date:
-            details.append(f"<li><strong>Due Date:</strong> {due_date}</li>")
-        if estimated_hours:
-            details.append(f"<li><strong>Estimated Hours:</strong> {estimated_hours}</li>")
-        if proposed_rate:
-            details.append(f"<li><strong>Proposed Rate:</strong> ${proposed_rate}/hour</li>")
-        notes_html = (
-            f"<p style='margin-top:12px;'><strong>Special instructions:</strong><br/>{assignment_notes}</p>"
-            if assignment_notes
+
+        def text(value: str) -> str:
+            return html.escape(value).replace("\n", "<br/>")
+
+        facts_html = "".join(
+            f"<li style='margin-bottom:6px;'><strong>{text(label)}:</strong> {text(value)}</li>"
+            for label, value in facts
+        )
+        tools_html = (
+            "<p style='margin:16px 0 6px;'><strong>Tools to bring</strong></p>"
+            f"<ul style='padding-left:18px;margin:0;'>{''.join(f'<li>{text(tool)}</li>' for tool in tools)}</ul>"
+            if tools
             else ""
         )
+        notes_html = f"<p style='margin-top:16px;'><strong>Notes</strong><br/>{text(notes)}</p>" if notes else ""
         body_html = (
-            "<p>You have been assigned a new task. Please review the details below and respond accordingly.</p>"
-            f"<ul style='padding-left:18px;'>{''.join(details)}</ul>"
-            f"<div style='margin:16px 0;padding:14px 16px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;'>"
-            f"<strong>Service description</strong><p style='margin:8px 0 0;'>{service_description}</p></div>"
-            f"{notes_html}"
-            "<p><strong>Please respond within 24 hours to accept or decline this assignment.</strong></p>"
+            f"<p>Prozlab has assigned you to <strong>{text(service_title)}</strong> for "
+            f"<strong>{text(company_name)}</strong>.</p>"
+            "<div style='margin:16px 0;padding:14px 16px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;'>"
+            f"<strong>What you'll do</strong><p style='margin:8px 0 0;'>{text(brief)}</p></div>"
+            f"<ul style='padding-left:18px;margin:0;'>{facts_html}</ul>"
+            f"{tools_html}{notes_html}"
+            "<p style='margin-top:16px;'><strong>Please accept or decline within 24 hours.</strong></p>"
         )
         return build_simple_notification_email(
-            subject=f"New Task Assignment: {service_title}",
-            title="New Task Assignment",
+            subject=" ".join(f"New assignment: {service_title} for {company_name}".split()),
+            title="You have a new assignment",
             greeting_name=professional_name,
             body_html=body_html,
-            cta_label="View in Dashboard",
-            cta_url=f"{app_url}/dashboard",
+            cta_label="Accept or decline",
+            cta_url=task_url,
             hero="bell",
         )
     
@@ -391,25 +388,14 @@ class NotificationService:
             }
     
     def send_task_assignment_notification(self, professional_email: str, professional_name: str,
-                                        service_title: str, company_name: str, client_name: str,
-                                        service_description: str, assignment_notes: str = None,
-                                        due_date: str = None, estimated_hours: float = None,
-                                        proposed_rate: float = None) -> Dict[str, Any]:
-        """Send task assignment notification to professional"""
+                                          **details) -> Dict[str, Any]:
+        """Send task assignment notification to professional. For details see _create_task_assignment_email."""
         return self.send_notification(
             template_type="task_assignment",
             to_email=professional_email,
             to_name=professional_name,
             professional_name=professional_name,
-            professional_email=professional_email,
-            service_title=service_title,
-            company_name=company_name,
-            client_name=client_name,
-            service_description=service_description,
-            assignment_notes=assignment_notes,
-            due_date=due_date,
-            estimated_hours=estimated_hours,
-            proposed_rate=proposed_rate
+            **details,
         )
     
     def send_task_accepted_notification(self, admin_email: str, admin_name: str, professional_name: str,

@@ -13,6 +13,7 @@ from app.modules.auth.models.user import User
 from app.modules.auth.services.auth_service import get_current_superuser
 from app.modules.proz.models.proz import ProzProfile
 from app.modules.tasks.models.task import (
+    ADMIN_CREATED_CATEGORY,
     ServiceRequest,
     ServiceRequestMessage,
     ServiceRequestProposal,
@@ -372,7 +373,7 @@ async def get_admin_notifications(
     since = datetime.utcnow() - timedelta(days=30)
     rows = (
         db.query(ServiceRequest)
-        .filter(ServiceRequest.created_at >= since)
+        .filter(ServiceRequest.created_at >= since, ServiceRequest.service_category != ADMIN_CREATED_CATEGORY)
         .order_by(ServiceRequest.created_at.desc())
         .limit(200)
         .all()

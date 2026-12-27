@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     REQUEST_NOTIFY_EMAILS: str = "hello@prozlab.com,alex@mista.io"
     # Slack invite link emailed to a professional once they are verified. Leave empty to send none.
     SLACK_EXPERT_INVITE_URL: Optional[str] = None
+    # Slack app token (xoxb-...) used to message a professional about a new assignment. Needs the bot
+    # scopes chat:write, users:read and users:read.email. Leave empty to send the email only.
+    SLACK_BOT_TOKEN: Optional[str] = None
 
     # Twilio
     TWILIO_ACCOUNT_SID: Optional[str] = None
