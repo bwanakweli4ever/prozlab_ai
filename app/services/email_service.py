@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta
 import os
 import http.client
+import time
 from typing import Optional, Dict, Any
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -31,6 +32,10 @@ try:
 except ImportError:
     REDIS_AVAILABLE = False
     logger.warning("Redis not installed. Using in-memory storage for email verification.")
+
+# Mailtrap sometimes drops a connection. Wait this many seconds before each new try.
+MAILTRAP_RETRY_DELAYS = (1, 3)
+MAILTRAP_TIMEOUT_SECONDS = 10
 
 # In-memory storage for development mode
 email_storage = {}
@@ -379,23 +384,41 @@ class EmailService:
         if bcc:
             payload["bcc"] = bcc
 
-        conn = http.client.HTTPSConnection("send.api.mailtrap.io")
         headers = {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
             'Api-Token': self.mailtrap_api_key,
         }
-        try:
-            conn.request("POST", "/api/send", json.dumps(payload), headers)
-            res = conn.getresponse()
-            data = res.read()
-            if res.status >= 400:
-                raise RuntimeError(f"Mailtrap send failed: {res.status} {data.decode('utf-8')}")
-        finally:
+        self._post_to_mailtrap(json.dumps(payload), headers)
+
+    def _post_to_mailtrap(self, body: str, headers: Dict[str, str]) -> None:
+        """Send one request, trying again after a dropped connection, a timeout, or a busy or failing server.
+
+        A refusal such as a bad address or key is raised at once, because sending it again can't help.
+        """
+        attempts = len(MAILTRAP_RETRY_DELAYS) + 1
+        for attempt in range(1, attempts + 1):
+            conn = http.client.HTTPSConnection("send.api.mailtrap.io", timeout=MAILTRAP_TIMEOUT_SECONDS)
             try:
+                conn.request("POST", "/api/send", body, headers)
+                res = conn.getresponse()
+                data = res.read()
+                if res.status < 400:
+                    return
+                error: Exception = RuntimeError(
+                    f"Mailtrap send failed: {res.status} {data.decode('utf-8', 'replace')}"
+                )
+                can_retry = res.status == 429 or res.status >= 500
+            except (OSError, http.client.HTTPException) as e:
+                error, can_retry = e, True
+            finally:
                 conn.close()
-            except Exception:
-                pass
+
+            if not can_retry or attempt == attempts:
+                raise error
+            delay = MAILTRAP_RETRY_DELAYS[attempt - 1]
+            logger.warning(f"Email attempt {attempt} of {attempts} failed ({error}). Trying again in {delay}s.")
+            time.sleep(delay)
 
     def send_email_to_proz_profile(self, proz_profile, subject: str, text_body: str, html_body: Optional[str] = None) -> Dict[str, Any]:
         """Send an email to a Proz profile using Mailtrap if available, else SMTP.

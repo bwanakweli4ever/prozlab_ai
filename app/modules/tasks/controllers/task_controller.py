@@ -783,7 +783,7 @@ async def update_task_status(
 
 # ==================== HELPER FUNCTIONS ====================
 
-async def send_assignment_notification(
+def send_assignment_notification(
     professional_email: str,
     professional_name: str,
     service_title: str,
@@ -823,7 +823,7 @@ async def send_assignment_notification(
         print(f"❌ Error sending task assignment email to {professional_email}: {str(e)}")
 
 
-async def send_task_accepted_notification(
+def send_task_accepted_notification(
     admin_email: str,
     admin_name: str,
     professional_name: str,
@@ -857,7 +857,7 @@ async def send_task_accepted_notification(
         print(f"❌ Error sending task accepted email to {admin_email}: {str(e)}")
 
 
-async def send_task_rejected_notification(
+def send_task_rejected_notification(
     admin_email: str,
     admin_name: str,
     professional_name: str,

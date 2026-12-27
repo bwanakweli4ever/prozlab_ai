@@ -169,7 +169,7 @@ async def get_business_task_requests_admin(
 
 
 @router.post("/admin/assign-task", response_model=TaskAssignmentProposalResponse, status_code=status.HTTP_201_CREATED)
-async def assign_task_to_professional(
+def assign_task_to_professional(
     assignment: TaskAssignmentProposalCreate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
@@ -388,7 +388,7 @@ async def get_assignment_details(
 
 # ==================== HELPER FUNCTIONS ====================
 
-async def send_service_request_notification(
+def send_service_request_notification(
     admin_email: str,
     admin_name: str,
     company_name: str,
