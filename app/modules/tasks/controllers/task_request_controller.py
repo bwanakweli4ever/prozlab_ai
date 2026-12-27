@@ -1,11 +1,13 @@
 # app/modules/tasks/controllers/task_request_controller.py
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, BackgroundTasks
 from sqlalchemy.orm import Session
 
+from app.config.settings import settings
 from app.database.session import get_db
 from app.modules.auth.services.auth_service import get_current_user, get_current_superuser
 from app.modules.auth.models.user import User
+from app.modules.tasks.services.spam_guard import guard_public_request
 from app.modules.tasks.services.task_request_service import TaskRequestService
 from app.services.notification_service import NotificationService
 from app.modules.tasks.schemas.task_request import (
@@ -29,6 +31,7 @@ task_request_service = TaskRequestService()
 @router.post("/business-requests", response_model=BusinessTaskRequestResponse, status_code=status.HTTP_201_CREATED)
 async def create_business_task_request(
     request: BusinessTaskRequestCreate,
+    http_request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ) -> Any:
@@ -43,16 +46,25 @@ async def create_business_task_request(
     
     The request will be reviewed by admin and assigned to appropriate professionals.
     """
+    guard_public_request(request, http_request)
     try:
         response = task_request_service.create_business_task_request(db, request)
         
-        # Send email notification to admin about new service request
+        # Email the admin and everyone on the notify list, once each
+        recipients = {
+            address.strip().lower(): "Prozlab team"
+            for address in settings.REQUEST_NOTIFY_EMAILS.split(",")
+            if address.strip()
+        }
         admin_user = db.query(User).filter(User.is_superuser == True).first()
-        if admin_user:
+        if admin_user and admin_user.email:
+            name = " ".join(filter(None, [admin_user.first_name, admin_user.last_name]))
+            recipients[admin_user.email.lower()] = name or "Prozlab team"
+        for address, name in recipients.items():
             background_tasks.add_task(
                 send_service_request_notification,
-                admin_user.email,
-                f"{admin_user.first_name} {admin_user.last_name}",
+                address,
+                name,
                 response.company_name,
                 response.client_name,
                 response.client_email,
@@ -61,21 +73,7 @@ async def create_business_task_request(
                 response.priority.value if hasattr(response.priority, 'value') else str(response.priority),
                 response.created_at.isoformat()
             )
-        
-        # Always notify primary ops address as requested
-        background_tasks.add_task(
-            send_service_request_notification,
-            "alex@mista.io",
-            "Alex",
-            response.company_name,
-            response.client_name,
-            response.client_email,
-            response.service_title,
-            response.service_description,
-            response.priority.value if hasattr(response.priority, 'value') else str(response.priority),
-            response.created_at.isoformat()
-        )
-        
+
         return response
         
     except Exception as e:

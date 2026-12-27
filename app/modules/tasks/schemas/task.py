@@ -250,6 +250,8 @@ class AdminTaskStatsResponse(BaseModel):
     unassigned_requests: int
     active_professionals: int
     requests_this_week: int
+    # Likely bot submissions, left out of every count above
+    suspected_spam: int = 0
 
 
 class BulkAssignmentRequest(BaseModel):

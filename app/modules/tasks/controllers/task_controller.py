@@ -1,6 +1,6 @@
 # app/modules/tasks/controllers/task_controller.py
 from typing import Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, BackgroundTasks
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_, desc
 from datetime import datetime, timedelta
@@ -26,6 +26,7 @@ from app.modules.tasks.schemas.task import (
     AdminTaskStatsResponse,
     TaskSearchFilters
 )
+from app.modules.tasks.services.spam_guard import guard_public_request, is_spam_request
 
 router = APIRouter()
 # auth_service = AuthService()  # Using global instance
@@ -36,12 +37,14 @@ router = APIRouter()
 @router.post("/service-requests", response_model=ServiceRequestResponse)
 async def create_service_request(
     request: ServiceRequestCreate,
+    http_request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ) -> Any:
     """
     Create a new service request from a company/client.
     """
+    guard_public_request(request, http_request)
     task_request_service = TaskRequestService()
     from app.modules.tasks.schemas.task_request import BusinessTaskRequestCreate
 
@@ -329,28 +332,25 @@ async def get_admin_task_stats(
     """
     Get task management statistics for admin dashboard.
     """
-    total_requests = db.query(ServiceRequest).count()
-    pending_requests = db.query(ServiceRequest).filter(
-        ServiceRequest.status == TaskStatus.PENDING
-    ).count()
-    assigned_requests = db.query(ServiceRequest).filter(
-        ServiceRequest.status.in_([TaskStatus.ASSIGNED, TaskStatus.ACCEPTED, TaskStatus.IN_PROGRESS])
-    ).count()
-    completed_requests = db.query(ServiceRequest).filter(
-        ServiceRequest.status == TaskStatus.COMPLETED
-    ).count()
-    urgent_requests = db.query(ServiceRequest).filter(
-        ServiceRequest.priority == TaskPriority.URGENT
-    ).count()
-    
-    # Unassigned requests (no assignments)
-    unassigned_requests = db.query(ServiceRequest).filter(
-        and_(
-            ServiceRequest.status == TaskStatus.PENDING,
-            ~ServiceRequest.assignments.any()
-        )
-    ).count()
-    
+    rows = db.query(
+        ServiceRequest.id,
+        ServiceRequest.status,
+        ServiceRequest.priority,
+        ServiceRequest.created_at,
+        ServiceRequest.client_name,
+        ServiceRequest.service_description,
+    ).all()
+    requests = [r for r in rows if not is_spam_request(r.service_description, r.client_name)]
+    active = [TaskStatus.ASSIGNED, TaskStatus.ACCEPTED, TaskStatus.IN_PROGRESS]
+    assigned_ids = {row[0] for row in db.query(TaskAssignment.service_request_id).distinct()}
+
+    total_requests = len(requests)
+    pending_requests = sum(r.status == TaskStatus.PENDING for r in requests)
+    assigned_requests = sum(r.status in active for r in requests)
+    completed_requests = sum(r.status == TaskStatus.COMPLETED for r in requests)
+    urgent_requests = sum(r.priority == TaskPriority.URGENT for r in requests)
+    unassigned_requests = sum(r.status == TaskStatus.PENDING and r.id not in assigned_ids for r in requests)
+
     # Active professionals (have assignments in last 30 days)
     thirty_days_ago = datetime.utcnow() - timedelta(days=30)
     active_professionals = db.query(ProzProfile).join(TaskAssignment).filter(
@@ -359,9 +359,9 @@ async def get_admin_task_stats(
     
     # Requests this week
     week_ago = datetime.utcnow() - timedelta(days=7)
-    requests_this_week = db.query(ServiceRequest).filter(
-        ServiceRequest.created_at >= week_ago
-    ).count()
+    requests_this_week = sum(
+        r.created_at is not None and r.created_at.replace(tzinfo=None) >= week_ago for r in requests
+    )
     
     return AdminTaskStatsResponse(
         total_requests=total_requests,
@@ -371,7 +371,8 @@ async def get_admin_task_stats(
         urgent_requests=urgent_requests,
         unassigned_requests=unassigned_requests,
         active_professionals=active_professionals,
-        requests_this_week=requests_this_week
+        requests_this_week=requests_this_week,
+        suspected_spam=len(rows) - len(requests)
     )
 
 

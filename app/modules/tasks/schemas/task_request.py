@@ -38,6 +38,9 @@ class BusinessTaskRequestCreate(BaseModel):
     special_requirements: Optional[str] = Field(None, description="Any special requirements or constraints")
     preferred_start_date: Optional[datetime] = Field(None, description="Preferred start date for the work")
 
+    # Hidden on the form, so only bots fill it in. Never stored.
+    contact_fax: Optional[str] = Field(None, max_length=200, exclude=True)
+
     @model_validator(mode="after")
     def require_contact_method(self):
         if not self.client_email and not self.client_phone:

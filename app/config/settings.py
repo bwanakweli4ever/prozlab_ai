@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: Optional[str] = None
     EMAIL_FROM: Optional[str] = None
     MAIL_SUPPORT: Optional[str] = None
+    # Who is emailed about each new client request, separated by commas
+    REQUEST_NOTIFY_EMAILS: str = "hello@prozlab.com,alex@mista.io"
+    # Slack invite link emailed to a professional once they are verified. Leave empty to send none.
+    SLACK_EXPERT_INVITE_URL: Optional[str] = None
 
     # Twilio
     TWILIO_ACCOUNT_SID: Optional[str] = None

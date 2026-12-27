@@ -30,6 +30,7 @@ from app.modules.tasks.schemas.service_request_admin import (
     ServiceRequestProposalResponse,
 )
 from app.modules.tasks.schemas.task import ServiceRequestResponse, TaskAssignmentResponse
+from app.modules.tasks.services.spam_guard import is_spam_request
 from app.services.notification_service import NotificationService
 
 router = APIRouter()
@@ -367,29 +368,55 @@ async def get_admin_notifications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_superuser),
 ) -> Any:
-    """Recent service requests for the admin notification bell."""
+    """Client requests and professionals waiting for review, newest first. Likely spam is left out."""
     since = datetime.utcnow() - timedelta(days=30)
     rows = (
         db.query(ServiceRequest)
         .filter(ServiceRequest.created_at >= since)
         .order_by(ServiceRequest.created_at.desc())
-        .limit(min(limit, 50))
+        .limit(200)
         .all()
     )
+    requests = [r for r in rows if not is_spam_request(r.service_description, r.client_name)]
+    items = [
+        {
+            "id": str(row.id),
+            "type": "service_request",
+            "title": row.service_title,
+            "company_name": row.company_name,
+            "client_name": row.client_name,
+            "client_email": row.client_email,
+            "status": row.status.value if hasattr(row.status, "value") else str(row.status),
+            "priority": row.priority.value if hasattr(row.priority, "value") else str(row.priority),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in requests
+    ]
+
+    waiting = (
+        db.query(ProzProfile)
+        .filter(ProzProfile.verification_status == "pending", ProzProfile.created_at >= since)
+        .order_by(ProzProfile.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    items += [
+        {
+            "id": str(profile.id),
+            "type": "profile_review",
+            "title": f"{profile.first_name} {profile.last_name} is waiting for review",
+            "company_name": profile.location or "Location not given",
+            "client_name": "Field expert",
+            "client_email": profile.email,
+            "status": "pending",
+            "priority": "medium",
+            "created_at": profile.created_at.isoformat() if profile.created_at else None,
+        }
+        for profile in waiting
+    ]
+    items.sort(key=lambda item: (item["created_at"] or "")[:19], reverse=True)
     return {
-        "notifications": [
-            {
-                "id": str(row.id),
-                "type": "service_request",
-                "title": row.service_title,
-                "company_name": row.company_name,
-                "client_name": row.client_name,
-                "client_email": row.client_email,
-                "status": row.status.value if hasattr(row.status, "value") else str(row.status),
-                "priority": row.priority.value if hasattr(row.priority, "value") else str(row.priority),
-                "created_at": row.created_at.isoformat() if row.created_at else None,
-            }
-            for row in rows
-        ],
-        "total": len(rows),
+        "notifications": items[:limit],
+        "total": len(items),
+        "hidden_spam": len(rows) - len(requests),
     }

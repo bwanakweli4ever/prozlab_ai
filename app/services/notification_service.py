@@ -1,4 +1,5 @@
 # app/services/notification_service.py
+import html
 import logging
 from typing import Dict, Any, Optional
 from datetime import datetime
@@ -37,6 +38,19 @@ class NotificationService:
             return self._create_password_reset_email(**kwargs)
         elif template_type == "profile_verification":
             return self._create_profile_verification_email(**kwargs)
+        elif template_type == "slack_invitation":
+            return build_simple_notification_email(
+                subject="Join the Prozlab expert team on Slack",
+                title="You're invited to our Slack",
+                greeting_name=kwargs["user_name"],
+                body_html=(
+                    "<p>Your profile is verified. Slack is where we share client work and answer questions.</p>"
+                    "<p>This link is for you. Please don't pass it on.</p>"
+                ),
+                cta_label="Join Slack",
+                cta_url=kwargs["invite_url"],
+                hero="check",
+            )
         elif template_type == "service_request_followup":
             return self._create_service_request_followup_email(**kwargs)
         elif template_type == "proposal_to_client":
@@ -147,6 +161,10 @@ class NotificationService:
                                              service_title: str, service_description: str,
                                              priority: str, created_at: str) -> tuple:
         """Create service request received notification email for admin"""
+        company_name, client_name, client_email, service_title, service_description = (
+            html.escape(str(value or ""))
+            for value in (company_name, client_name, client_email, service_title, service_description)
+        )
         app_url = settings.APP_URL.rstrip("/")
         body_html = (
             "<p>A new service request has been submitted and requires your attention.</p>"
@@ -163,7 +181,7 @@ class NotificationService:
             "<p>Please review this request and assign it to an appropriate professional as soon as possible.</p>"
         )
         return build_simple_notification_email(
-            subject=f"New Service Request: {service_title} from {company_name}",
+            subject=html.unescape(f"New Service Request: {service_title} from {company_name}"),
             title="New Service Request",
             greeting_name=admin_name,
             body_html=body_html,
@@ -479,6 +497,19 @@ class NotificationService:
             rejection_reason=rejection_reason,
             new_status=new_status,
             old_status=old_status
+        )
+
+    def send_slack_invitation(self, user_email: str, user_name: str) -> Dict[str, Any]:
+        """Invite a newly verified professional to Slack. Does nothing until an invite link is set."""
+        url = (settings.SLACK_EXPERT_INVITE_URL or "").strip()
+        if not url.startswith("https://join.slack.com/"):
+            return {"success": False, "skipped": True, "message": "No Slack invite link is set"}
+        return self.send_notification(
+            template_type="slack_invitation",
+            to_email=user_email,
+            to_name=user_name,
+            user_name=user_name,
+            invite_url=url,
         )
 
     def send_service_request_followup_to_client(

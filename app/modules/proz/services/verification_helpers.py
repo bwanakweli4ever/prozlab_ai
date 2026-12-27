@@ -75,6 +75,13 @@ def requirements_met(evidences_list: List[Dict[str, Any]], profile: Optional[Pro
     }
 
 
+def missing_for_verification(profile: ProzProfile) -> List[str]:
+    """What still has to be on file before this profile can be marked verified."""
+    labels = {"identity_link": "proof of identity", "cv_on_profile": "a CV"}
+    met = requirements_met(evidences(profile), profile)
+    return [label for key, label in labels.items() if not met[key]]
+
+
 def verification_flags(evidences_list: List[Dict[str, Any]]) -> Dict[str, bool]:
     types = {e.get("type") for e in evidences_list}
     approved = {e.get("type") for e in evidences_list if e.get("status") == "approved"}

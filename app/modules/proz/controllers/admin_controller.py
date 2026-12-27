@@ -11,6 +11,7 @@ from app.modules.auth.services.auth_service import auth_service, get_current_use
 from app.modules.auth.models.user import User
 from app.modules.proz.models.proz import ProzProfile, Specialty, ProzSpecialty, Review
 from app.modules.proz.services.proz_service import resolve_profile_by_identifier
+from app.modules.proz.services.verification_helpers import missing_for_verification
 from app.services.notification_service import NotificationService
 from app.modules.proz.schemas.admin import (
     ProfileVerificationRequest,
@@ -27,6 +28,15 @@ from app.modules.proz.schemas.admin import (
 
 router = APIRouter()
 # auth_service = AuthService()  # Using global instance
+
+
+def _require_evidence(profile: ProzProfile) -> None:
+    missing = missing_for_verification(profile)
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This profile can't be verified yet. Still missing: {' and '.join(missing)}.",
+        )
 
 
 @router.get("/dashboard", response_model=AdminDashboardResponse)
@@ -63,8 +73,8 @@ async def get_admin_dashboard(
         )
     ).count()
     
-    # Average verification time (simplified - could be enhanced with history tracking)
-    avg_verification_time_hours = 24.0  # Placeholder - would need verification history table
+    # Not measured: approvals have no recorded time yet
+    avg_verification_time_hours = None
     
     # Oldest pending profile
     oldest_pending = db.query(ProzProfile).filter(
@@ -224,6 +234,8 @@ async def verify_profile(
     
     old_status = profile.verification_status
     new_status = request.verification_status.value
+    if new_status == "verified" and old_status != "verified":
+        _require_evidence(profile)
     
     # Update profile
     profile.verification_status = new_status
@@ -257,6 +269,8 @@ async def verify_profile(
         request.admin_notes,
         request.rejection_reason
     )
+    if new_status == "verified" and old_status != "verified":
+        background_tasks.add_task(send_slack_invitation, user_email, user_name)
     
     return ProfileVerificationResponse(
         success=True,
@@ -289,6 +303,14 @@ async def bulk_verify_profiles(
             
             if profile:
                 old_status = profile.verification_status
+                newly_verified = request.verification_status.value == "verified" and old_status != "verified"
+                missing = missing_for_verification(profile) if newly_verified else []
+                if missing:
+                    failed_updates.append({
+                        "profile_id": str(profile_id),
+                        "error": f"Still missing: {' and '.join(missing)}"
+                    })
+                    continue
                 profile.verification_status = request.verification_status.value
                 profile.updated_at = datetime.utcnow()
                 updated_count += 1
@@ -305,6 +327,8 @@ async def bulk_verify_profiles(
                     None,
                     None
                 )
+                if newly_verified:
+                    background_tasks.add_task(send_slack_invitation, user_email, user_name)
             else:
                 failed_updates.append({
                     "profile_id": str(profile_id),
@@ -415,7 +439,7 @@ async def get_verification_stats(
         rejected_profiles=rejected_profiles,
         profiles_this_week=profiles_this_week,
         verifications_this_week=verifications_this_week,
-        avg_verification_time_hours=24.0,  # Placeholder
+        avg_verification_time_hours=None,  # Not measured yet
         pending_oldest_date=oldest_pending.created_at if oldest_pending else None
     )
 
@@ -461,6 +485,13 @@ async def delete_profile(
         "message": "Profile deleted successfully",
         "deleted_profile": profile_info
     }
+
+
+def send_slack_invitation(user_email: str, user_name: str) -> None:
+    """Background task: email the Slack invite, if one is set up."""
+    result = NotificationService().send_slack_invitation(user_email, user_name)
+    if not result["success"] and not result.get("skipped"):
+        print(f"❌ Slack invitation to {user_email} failed: {result.get('error_details')}")
 
 
 def send_verification_notification(
@@ -624,6 +655,7 @@ _ADMIN_TEXT_FIELDS = (
 def admin_update_profile(
     profile_id: str,
     payload: AdminProfileUpdate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_superuser),
 ) -> Any:
@@ -655,6 +687,9 @@ def admin_update_profile(
         changes["skills"] = cleaned[:40]
 
     new_status = changes.get("verification_status", profile.verification_status)
+    newly_verified = new_status == "verified" and profile.verification_status != "verified"
+    if newly_verified:
+        _require_evidence(profile)
     if changes.get("is_featured") and new_status != "verified":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only verified profiles can be featured")
     if new_status != "verified":
@@ -666,6 +701,9 @@ def admin_update_profile(
     profile.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(profile)
+    if newly_verified:
+        name = f"{profile.first_name} {profile.last_name}".strip() or "Professional"
+        background_tasks.add_task(send_slack_invitation, profile.email, name)
 
     specialties = db.query(Specialty.name).join(ProzSpecialty).filter(ProzSpecialty.proz_id == profile.id).all()
     detail = AdminProfileDetailResponse.model_validate(profile)

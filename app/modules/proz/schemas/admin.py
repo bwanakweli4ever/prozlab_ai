@@ -127,7 +127,7 @@ class VerificationStatsAdmin(BaseModel):
     rejected_profiles: int
     profiles_this_week: int
     verifications_this_week: int
-    avg_verification_time_hours: float
+    avg_verification_time_hours: Optional[float] = None
     pending_oldest_date: Optional[datetime] = None
     pending_skill_reviews: int = 0
     verified_skills: int = 0

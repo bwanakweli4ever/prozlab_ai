@@ -122,6 +122,7 @@ def request_verification_email(
 @router.post("/send-verification-notification")
 def send_profile_verification_notification(
     request: ProfileVerificationNotificationRequest,
+    current_user: User = Depends(get_current_superuser),
 ) -> Any:
     """Send profile approval/rejection notification (used by admin dashboard)."""
     user_name = f"{request.first_name} {request.last_name}".strip() or "Professional"
