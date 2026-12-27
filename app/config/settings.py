@@ -5,8 +5,10 @@ from typing import List, Optional
 import secrets
 
 class Settings(BaseSettings):
+    ENVIRONMENT: str = "development"
     PROJECT_NAME: str = "Prozlab Team"
     API_V1_PREFIX: str = "/api/v1"
+    CORS_ORIGINS: Optional[str] = None
     SECRET_KEY: str = secrets.token_urlsafe(32)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8  # 8 days
     ALGORITHM: str = "HS256"

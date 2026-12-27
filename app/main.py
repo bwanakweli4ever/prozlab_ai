@@ -2,15 +2,18 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles  # Add this import
-import os
 from pathlib import Path
 
 from app.config.settings import settings
 from app.routes import api_router
 
+_is_production = settings.ENVIRONMENT.lower() == "production"
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
+    openapi_url=None if _is_production else f"{settings.API_V1_PREFIX}/openapi.json",
+    docs_url=None if _is_production else "/docs",
+    redoc_url=None if _is_production else "/redoc",
 )
 
 # Set all CORS origins
@@ -23,7 +26,13 @@ default_origins = [
     "https://prozlab.com",
     "https://www.prozlab.com",
 ]
-cors_origins = getattr(settings, "CORS_ORIGINS", None) or default_origins
+if settings.CORS_ORIGINS:
+    cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+else:
+    cors_origins = default_origins if not _is_production else [
+        "https://prozlab.com",
+        "https://www.prozlab.com",
+    ]
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,13 +56,20 @@ app.mount("/static", StaticFiles(directory=settings.UPLOAD_DIR), name="static")
 # Include API routes
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
 @app.get("/")
 async def root():
-    return {
+    payload = {
         "message": "Prozlab API — AI-powered hiring based on real work",
-        "docs": "/docs",
         "version": "2.0",
     }
+    if not _is_production:
+        payload["docs"] = "/docs"
+    return payload
 
 if __name__ == "__main__":
     import uvicorn
