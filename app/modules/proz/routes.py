@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.modules.auth.services.auth_service import get_current_superuser
 from app.modules.proz.models.proz import Specialty
 
 # Import controllers
@@ -19,8 +20,14 @@ from app.modules.proz.controllers.skill_verification_controller import router as
 # Create the main router for the proz module
 router = APIRouter()
 
-# Include public routes (no authentication required)
-router.include_router(public_router, prefix="/public", tags=["public-profiles"])
+# Expert directory: admins only. Clients contract with Prozlab, so experts are never listed publicly.
+# The "/public" path is kept because the admin task screen already uses it.
+router.include_router(
+    public_router,
+    prefix="/public",
+    tags=["expert-directory"],
+    dependencies=[Depends(get_current_superuser)],
+)
 
 # Include media/file upload routes (authentication required)
 router.include_router(media_router, prefix="/media", tags=["profile-media"])

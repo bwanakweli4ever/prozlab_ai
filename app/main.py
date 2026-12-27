@@ -64,7 +64,7 @@ async def health():
 @app.get("/")
 async def root():
     payload = {
-        "message": "Prozlab API — AI-powered hiring based on real work",
+        "message": "Prozlab API",
         "version": "2.0",
     }
     if not _is_production:

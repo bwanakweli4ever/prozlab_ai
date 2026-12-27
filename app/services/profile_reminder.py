@@ -39,8 +39,8 @@ def checklist(profile: Optional[ProzProfile]) -> List[Step]:
     return [
         Step("cv", "Upload your CV", "We can fill in most of your profile from it.", bool(profile and profile.resume_filename)),
         Step("bio", "Write a short bio", "Two or three sentences on the work you do best.", own_bio),
-        Step("skills", "List your skills", "Clients and our team search by skill.", bool(profile and (profile.skills or []))),
-        Step("photo", "Add a profile photo", "A clear photo builds trust before the first call.", bool(profile and profile.profile_image_url)),
+        Step("skills", "List your skills", "We use these to pick the right person for each job.", bool(profile and (profile.skills or []))),
+        Step("photo", "Add a profile photo", "A clear photo of your face.", bool(profile and profile.profile_image_url)),
         Step("verify", "Verify your skills", "Share GitHub, work samples or references.", verifying),
     ]
 
@@ -62,6 +62,10 @@ class Recipient:
     @property
     def done(self) -> int:
         return sum(1 for s in self.steps if s.done)
+
+    @property
+    def approved(self) -> bool:
+        return bool(self.profile and self.profile.verification_status == "verified")
 
 
 def _aware(value: Optional[datetime]) -> Optional[datetime]:
@@ -119,7 +123,7 @@ def send_to(db: Session, recipients: List[Recipient], email_service) -> Tuple[in
     sent = failed = 0
     for r in recipients:
         user = r.user
-        subject, html_body, text_body = render(user.first_name, r.steps)
+        subject, html_body, text_body = render(user.first_name, r.steps, approved=r.approved)
         try:
             email_service.send_email(
                 to_email=user.email,
@@ -147,11 +151,10 @@ def sample_steps() -> List[Step]:
     return steps
 
 
-SUBJECT = "Opportunities are waiting: finish your Prozlab profile"
+def render(first_name: Optional[str], steps: List[Step], approved: bool = False) -> Tuple[str, str, str]:
+    """Returns (subject, html_body, text_body).
 
-
-def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]:
-    """Returns (subject, html_body, text_body)."""
+    Approved experts can already be assigned work, so they get a softer message."""
     name = (first_name or "").strip() or "there"
     app_url = getattr(settings, "APP_URL", "https://prozlab.com").rstrip("/")
     logo = getattr(settings, "BRAND_LOGO_URL", "") or f"{app_url}/images/prozlab-logo.png"
@@ -159,6 +162,16 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
     done = sum(1 for s in steps if s.done)
     total = len(steps)
     pct = int(round(100 * done / total)) if total else 0
+    missing = total - done
+    missing_text = f"{missing} item{'' if missing == 1 else 's'} missing"
+    if approved:
+        subject = f"Your Prozlab profile has {missing_text}"
+        ask = "please finish your profile."
+        reason = "You're approved for client work. We choose who to send from these details, so please keep them complete."
+    else:
+        subject = f"We can't assign you client work yet: {missing_text}"
+        ask = "we need a few more details before we can assign you client work."
+        reason = "Businesses sign with Prozlab and rely on us to send the right person. We check every profile before we assign work."
     esc = html.escape
 
     rows = []
@@ -179,9 +192,9 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
     bar_done = max(pct, 4)
 
     html_body = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(SUBJECT)}</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(subject)}</title></head>
 <body style="margin:0;padding:0;background:#F1F5F9;">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Clients are sending IT, web and software work. Finish your profile so we can match you.</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{esc(reason)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F1F5F9;">
 <tr><td align="center" style="padding:32px 16px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;">
@@ -189,9 +202,9 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
   <tr><td style="background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #E2E8F0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       <tr><td style="background:#0F172A;background-image:linear-gradient(135deg,#0F172A 0%,#312E81 100%);padding:36px 36px 32px 36px;">
-        <div style="font:700 12px/1 Arial,Helvetica,sans-serif;letter-spacing:2px;text-transform:uppercase;color:#FDBA74;">Opportunities are waiting</div>
-        <div style="font:800 28px/1.2 Arial,Helvetica,sans-serif;color:#ffffff;margin-top:14px;">{esc(name)}, finish your profile and get matched to client work.</div>
-        <div style="font:400 15px/1.6 Arial,Helvetica,sans-serif;color:#C7D2FE;margin-top:14px;">Businesses across the US come to Prozlab for IT support, networks, security, websites and custom software. We match each request to professionals with complete, verified profiles.</div>
+        <div style="font:700 12px/1 Arial,Helvetica,sans-serif;letter-spacing:2px;text-transform:uppercase;color:#FDBA74;">{esc(missing_text)}</div>
+        <div style="font:800 28px/1.2 Arial,Helvetica,sans-serif;color:#ffffff;margin-top:14px;">{esc(name)}, {esc(ask)}</div>
+        <div style="font:400 15px/1.6 Arial,Helvetica,sans-serif;color:#C7D2FE;margin-top:14px;">{esc(reason)}</div>
       </td></tr>
       <tr><td style="padding:28px 36px 8px 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
@@ -211,7 +224,7 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
     </table>
   </td></tr>
   <tr><td style="padding:20px 8px 0 8px;font:400 12px/1.6 Arial,Helvetica,sans-serif;color:#94A3B8;text-align:center;">
-    You're receiving this because you created a Prozlab professional account.<br>
+    You're receiving this because you created a Prozlab expert account.<br>
     Prozlab Consulting &middot; <a href="{esc(app_url)}" style="color:#64748B;text-decoration:underline;">prozlab.com</a>
   </td></tr>
 </table>
@@ -221,8 +234,8 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
     lines = [
         f"Hi {name},",
         "",
-        "Businesses across the US come to Prozlab for IT support, networks, security, websites and custom software.",
-        "We match each request to professionals with complete, verified profiles.",
+        ask[0].upper() + ask[1:],
+        reason,
         "",
         f"Your profile: {done} of {total} steps done",
     ]
@@ -232,7 +245,7 @@ def render(first_name: Optional[str], steps: List[Step]) -> Tuple[str, str, str]
         f"Finish your profile: {login_url}",
         "It only takes a few minutes: upload your CV and our AI assistant fills in most of your profile for you to check.",
         "",
-        "You're receiving this because you created a Prozlab professional account.",
+        "You're receiving this because you created a Prozlab expert account.",
         "Prozlab Consulting - prozlab.com",
     ]
-    return SUBJECT, html_body, "\n".join(lines)
+    return subject, html_body, "\n".join(lines)

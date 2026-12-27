@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 from typing import Optional
 from urllib.parse import urlencode
@@ -133,6 +134,16 @@ def render_email_layout(content_html: str, *, preheader: str = "") -> str:
 </html>"""
 
 
+def _plain(fragment: str) -> str:
+    """Plain-text version of an HTML fragment, for the text part of an email."""
+    text = re.sub(r"\s+", " ", fragment)
+    text = re.sub(r"""<a\b[^>]*?href=["']([^"']+)["'][^>]*>(.*?)</a>""", r"\2 (\1)", text)
+    text = re.sub(r"<li\b[^>]*>", "\n- ", text)
+    text = re.sub(r"<br\s*/?>|</(?:p|div|ul|ol|h\d)>", "\n", text)
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.split("\n"))).strip()
+
+
 def build_cta_email(
     *,
     subject: str,
@@ -222,14 +233,16 @@ def build_cta_email(
     if text_body is None:
         text_body = (
             f"{title}\n\nHi {display_name},\n\n"
-            f"{html.unescape(intro_html.replace('<br/>', chr(10)).replace('<br>', chr(10)))}\n"
+            f"{_plain(intro_html)}\n"
         )
+        if extra_html:
+            text_body += f"\n{_plain(extra_html)}\n"
         if cta_url:
             text_body += f"\n{cta_label or 'Open link'}: {cta_url}\n"
         if expiry_note:
-            text_body += f"\n{expiry_note}\n"
+            text_body += f"\n{_plain(expiry_note)}\n"
         if security_note:
-            text_body += f"\n{security_note}\n"
+            text_body += f"\n{_plain(security_note)}\n"
         text_body += f"\n{b['name']}\n{b['support']}\n"
 
     return subject, html_body, text_body
@@ -246,9 +259,8 @@ def build_verification_email(
     subject = f"Verify your email for {b['name']}"
     first = (user_name or "").strip().split()[0] if user_name else "there"
     intro = (
-        f"Thanks for joining Prozlab! &#127881;<br/><br/>"
-        "To activate your account and start exploring opportunities, "
-        "please verify your email address by clicking the button below."
+        "Thanks for signing up to work with Prozlab.<br/><br/>"
+        "Please verify your email address so we can review your profile for client work."
     )
     return build_cta_email(
         subject=subject,
@@ -300,6 +312,7 @@ def build_profile_status_email(
     admin_notes: Optional[str] = None,
     rejection_reason: Optional[str] = None,
     hero: str = "check",
+    title: str = "Your profile status changed",
 ) -> tuple[str, str, str]:
     b = _brand()
     extra_parts = []
@@ -319,7 +332,7 @@ def build_profile_status_email(
     dashboard_url = f"{b['app_url']}/dashboard"
     return build_cta_email(
         subject=subject,
-        title="Profile Verification Update",
+        title=title,
         greeting_name=user_name,
         intro_html=(
             f"<strong>{_esc(status_message)}</strong><br/><br/>{_esc(next_steps)}"

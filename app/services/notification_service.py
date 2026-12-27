@@ -212,17 +212,20 @@ class NotificationService:
                                          new_status: Optional[str] = None, old_status: Optional[str] = None) -> tuple:
         """Create profile verification status change email"""
         if is_approved is True:
-            subject = f"Your Professional Profile Has Been Verified - {settings.PROJECT_NAME}"
-            status_message = "Your professional profile has been successfully verified!"
-            next_steps = "You can now start accepting task assignments and building your reputation on our platform."
+            subject = "You're approved for Prozlab client work"
+            title = "You're approved"
+            status_message = "You're approved for Prozlab client work."
+            next_steps = "When a project fits your skills, we'll send you the details to accept or decline. Prozlab handles the client contract."
             hero = "check"
         elif is_approved is False:
-            subject = f"Profile Verification Update - {settings.PROJECT_NAME}"
-            status_message = "Your professional profile requires additional review."
-            next_steps = "Please review the feedback below and update your profile accordingly. You can resubmit for verification once you've made the necessary changes."
+            subject = "Your Prozlab profile needs changes"
+            title = "Your profile needs changes"
+            status_message = "We can't approve your profile yet."
+            next_steps = "Please read the feedback below, update your profile and submit it again."
             hero = "bell"
         else:
-            subject = f"Profile Status Update - {settings.PROJECT_NAME}"
+            subject = "Your Prozlab profile status changed"
+            title = "Your profile status changed"
             status_message = f"Your profile status has been updated from '{old_status}' to '{new_status}'."
             next_steps = "Please check your dashboard for any additional requirements."
             hero = "bell"
@@ -235,6 +238,7 @@ class NotificationService:
             admin_notes=admin_notes,
             rejection_reason=rejection_reason,
             hero=hero,
+            title=title,
         )
 
     def _create_service_request_followup_email(
