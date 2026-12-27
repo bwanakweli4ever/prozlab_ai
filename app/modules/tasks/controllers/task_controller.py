@@ -606,6 +606,15 @@ async def respond_to_task_assignment(
     # Update service request status if needed
     if response.response_action == "accept":
         assignment.service_request.status = TaskStatus.ACCEPTED
+    elif response.response_action == "reject":
+        # Back to waiting for a pro, unless someone else still has it
+        someone_else = db.query(TaskAssignment).filter(
+            TaskAssignment.service_request_id == assignment.service_request_id,
+            TaskAssignment.id != assignment.id,
+            TaskAssignment.status.notin_([TaskStatus.REJECTED, TaskStatus.CANCELLED])
+        ).first()
+        if not someone_else:
+            assignment.service_request.status = TaskStatus.PENDING
     
     db.commit()
     
