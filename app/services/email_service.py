@@ -1,4 +1,5 @@
 # app/services/email_service.py
+import base64
 import smtplib
 import ssl
 import secrets
@@ -277,8 +278,12 @@ class EmailService:
         to_name: Optional[str] = None,
         reply_to_email: Optional[str] = None,
         reply_to_name: Optional[str] = None,
+        inline_images: Optional[Dict[str, bytes]] = None,
     ) -> None:
-        """Send email via Mailtrap, SMTP, or log in development mode."""
+        """Send email via Mailtrap, SMTP, or log in development mode.
+
+        inline_images maps a content id to PNG bytes, shown in the HTML as <img src="cid:...">. Mailtrap only.
+        """
         recipient_name = to_name or to_email
         reply_email = reply_to_email or self.mailtrap_reply_email
         reply_name = reply_to_name or self.mailtrap_reply_name
@@ -292,6 +297,7 @@ class EmailService:
                 html_body=html_body,
                 reply_to_email=reply_email,
                 reply_to_name=reply_name,
+                inline_images=inline_images,
             )
             return
 
@@ -356,6 +362,7 @@ class EmailService:
         bcc: Optional[list] = None,
         reply_to_email: Optional[str] = None,
         reply_to_name: Optional[str] = None,
+        inline_images: Optional[Dict[str, bytes]] = None,
     ):
         """Send email using Mailtrap Send API if configured."""
         if not self.mailtrap_api_key:
@@ -383,6 +390,17 @@ class EmailService:
             payload["cc"] = cc
         if bcc:
             payload["bcc"] = bcc
+        if inline_images:
+            payload["attachments"] = [
+                {
+                    "content": base64.b64encode(png).decode("ascii"),
+                    "filename": f"{content_id}.png",
+                    "type": "image/png",
+                    "disposition": "inline",
+                    "content_id": content_id,
+                }
+                for content_id, png in inline_images.items()
+            ]
 
         headers = {
             'Content-Type': 'application/json',

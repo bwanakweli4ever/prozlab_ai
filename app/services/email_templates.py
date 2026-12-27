@@ -145,6 +145,7 @@ def build_cta_email(
     expiry_note: Optional[str] = None,
     security_note: Optional[str] = None,
     extra_html: str = "",
+    after_cta_html: str = "",
     hero: str = "verify",
     text_body: Optional[str] = None,
 ) -> tuple[str, str, str]:
@@ -211,6 +212,7 @@ def build_cta_email(
       <div style="font-size:15px;line-height:1.7;color:#334155;">{intro_html}</div>
       {extra_html}
       {cta_block}
+      {after_cta_html}
       {expiry_block}
       {fallback_block}
       {security_block}
@@ -327,6 +329,42 @@ def build_profile_status_email(
         fallback_url=dashboard_url,
         extra_html=extra,
         hero=hero,
+    )
+
+
+def build_slack_invitation_email(
+    user_name: str, invite_url: str, qr_content_id: Optional[str] = None
+) -> tuple[str, str, str]:
+    """Slack invite with a button and, when an image is attached under `qr_content_id`, a QR code."""
+    b = _brand()
+    name = (user_name or "").strip() or "there"
+    qr_html = ""
+    if qr_content_id:
+        qr_html = f"""
+        <div style="text-align:center;margin:20px 0 0;">
+          <p style="margin:0 0 10px;font-size:14px;color:{b['muted']};">Or scan this with your phone's camera:</p>
+          <img src="cid:{_esc(qr_content_id)}" width="180" height="180" alt="QR code that opens the Slack invite" style="display:inline-block;width:180px;height:180px;background:#ffffff;border:1px solid {b['border']};border-radius:10px;" />
+        </div>
+        """
+    return build_cta_email(
+        subject="Join the Prozlab expert team on Slack",
+        title="You're invited to our Slack",
+        greeting_name=name,
+        intro_html=(
+            "<p>Your profile is verified. Slack is where we share client work and answer questions.</p>"
+            "<p>This invite is for you. Please don't pass it on.</p>"
+        ),
+        cta_label="Join Slack",
+        cta_url=invite_url,
+        after_cta_html=qr_html,
+        hero="check",
+        text_body=(
+            f"You're invited to our Slack\n\nHi {name},\n\n"
+            "Your profile is verified. Slack is where we share client work and answer questions.\n\n"
+            f"Join Slack: {invite_url}\n\n"
+            "This invite is for you. Please don't pass it on.\n\n"
+            f"{b['name']}\n{b['support']}\n"
+        ),
     )
 
 

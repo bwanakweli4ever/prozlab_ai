@@ -1,18 +1,33 @@
 # app/services/notification_service.py
 import html
+import io
 import logging
 from typing import Dict, Any, Optional
 from datetime import datetime
+
+import segno
+
 from app.services.email_service import EmailService
 from app.config.settings import settings
 from app.services.email_templates import (
     build_password_reset_email,
     build_profile_status_email,
     build_simple_notification_email,
+    build_slack_invitation_email,
     build_verification_email,
 )
 
 logger = logging.getLogger(__name__)
+
+# Content id of the QR code image inside the Slack invite email
+SLACK_QR_ID = "slack-invite-qr"
+
+
+def qr_png(text: str) -> bytes:
+    """A QR code for `text`, as PNG bytes."""
+    out = io.BytesIO()
+    segno.make(text, error="m", micro=False).save(out, kind="png", scale=8, border=4)
+    return out.getvalue()
 
 
 class NotificationService:
@@ -39,18 +54,7 @@ class NotificationService:
         elif template_type == "profile_verification":
             return self._create_profile_verification_email(**kwargs)
         elif template_type == "slack_invitation":
-            return build_simple_notification_email(
-                subject="Join the Prozlab expert team on Slack",
-                title="You're invited to our Slack",
-                greeting_name=kwargs["user_name"],
-                body_html=(
-                    "<p>Your profile is verified. Slack is where we share client work and answer questions.</p>"
-                    "<p>This link is for you. Please don't pass it on.</p>"
-                ),
-                cta_label="Join Slack",
-                cta_url=kwargs["invite_url"],
-                hero="check",
-            )
+            return build_slack_invitation_email(**kwargs)
         elif template_type == "service_request_followup":
             return self._create_service_request_followup_email(**kwargs)
         elif template_type == "proposal_to_client":
@@ -323,6 +327,7 @@ class NotificationService:
         to_email: str,
         to_name: str = None,
         reply_to_email: str = None,
+        inline_images: Optional[Dict[str, bytes]] = None,
         **kwargs,
     ) -> Dict[str, Any]:
         """Send notification email"""
@@ -358,6 +363,7 @@ class NotificationService:
                     text_body=text_body,
                     to_name=to_name or to_email,
                     reply_to_email=reply_to_email or support,
+                    inline_images=inline_images,
                 )
                 logger.info(f"✅ {template_type} email sent to {to_email}")
                 
@@ -504,12 +510,15 @@ class NotificationService:
         url = (settings.SLACK_EXPERT_INVITE_URL or "").strip()
         if not url.startswith("https://join.slack.com/"):
             return {"success": False, "skipped": True, "message": "No Slack invite link is set"}
+        qr = {SLACK_QR_ID: qr_png(url)} if self.email_service.mailtrap_api_key else None
         return self.send_notification(
             template_type="slack_invitation",
             to_email=user_email,
             to_name=user_name,
+            inline_images=qr,
             user_name=user_name,
             invite_url=url,
+            qr_content_id=SLACK_QR_ID if qr else None,
         )
 
     def send_service_request_followup_to_client(
